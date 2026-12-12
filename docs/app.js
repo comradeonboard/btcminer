@@ -405,7 +405,8 @@ class Stratum {
   }
 
   handle(msg) {
-    if (msg.id !== undefined && msg.id !== null) {
+    // Responses carry an id and no method; pool-initiated requests carry both.
+    if (msg.id !== undefined && msg.id !== null && !msg.method) {
       const method = this.pending.get(msg.id);
       this.pending.delete(msg.id);
       if (method === 'mining.subscribe') {
@@ -458,8 +459,11 @@ class Stratum {
         log(`pool: ${params[0]}`, 'info');
         break;
       case 'mining.ping':
+        if (msg.id !== undefined && msg.id !== null) this.send({ id: msg.id, result: 'pong', error: null });
         break;
       default:
+        // Answer unknown requests so the pool does not stall the session.
+        if (msg.id !== undefined && msg.id !== null) this.send({ id: msg.id, result: null, error: null });
         break;
     }
   }
@@ -751,8 +755,9 @@ function loadSettings() {
   if (s.worker) $('#worker').value = s.worker;
   if (s.pool) $('#pool').value = s.pool;
   if (s.threads) {
-    $('#threads').value = s.threads;
-    state.threadCount = Number(s.threads) || state.threadCount;
+    const n = Math.max(1, Math.min(8, Number(s.threads) || state.threadCount));
+    $('#threads').value = n;
+    state.threadCount = n;
   }
   if (s.difficulty) $('#difficulty').value = s.difficulty;
   if (s.mode === 'pool') state.mode = 'pool';
