@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Phone Miner — SHA-256d in your browser</title>
+  <meta name="description" content="An honest Bitcoin miner demo: real SHA-256d hashing in a Web Worker, a simulated chain, and an optional Stratum relay.">
+  <meta name="theme-color" content="#0b0d10">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23f7931a'/%3E%3Ctext x='32' y='45' font-family='monospace' font-size='38' text-anchor='middle' fill='%230b0d10'%3E%E2%82%BF%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="top">
+    <div class="brand">
+      <span class="mark">₿</span>
+      <span class="name">PHONE<em>MINER</em></span>
+    </div>
+
+    <div class="seg" role="tablist" aria-label="Mode">
+      <button id="tab-demo" class="active" role="tab" aria-selected="true">Demo chain</button>
+      <button id="tab-pool" role="tab" aria-selected="false">Pool · live</button>
+    </div>
+
+    <div class="status">
+      <span class="dot muted" id="dot"></span>
+      <span id="status">idle</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel hero">
+      <div class="hero-head">
+        <div>
+          <div class="label">Hashrate</div>
+          <div class="hashrate"><span id="hashrate">0</span><span class="unit" id="hashrate-unit">H/s</span></div>
+        </div>
+        <div class="hero-badge" id="mode-badge">DEMO</div>
+      </div>
+
+      <div class="grid4">
+        <div class="cell">
+          <div class="label">Total hashes</div>
+          <div class="stat" id="total-hashes">0</div>
+        </div>
+        <div class="cell">
+          <div class="label" id="found-label">Blocks found</div>
+          <div class="stat" id="found-count">0</div>
+        </div>
+        <div class="cell">
+          <div class="label">Best share</div>
+          <div class="stat" id="best-share">—</div>
+        </div>
+        <div class="cell">
+          <div class="label">Uptime</div>
+          <div class="stat mono" id="uptime">00:00:00</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button id="toggle" class="primary">▶ Start mining</button>
+
+        <label class="ctl" for="threads">
+          <span>Threads</span>
+          <input id="threads" type="range" min="1" max="8" step="1" value="2">
+          <output id="threads-out">2</output>
+        </label>
+
+        <label class="ctl" id="diff-ctl" for="difficulty">
+          <span>Demo difficulty</span>
+          <input id="difficulty" type="range" min="-5" max="3" step="0.25" value="-3.25">
+          <output id="diff-out">0.0005</output>
+        </label>
+      </div>
+
+      <form id="pool-form" class="pool-form hidden" autocomplete="off">
+        <label>
+          <span>Relay WebSocket URL</span>
+          <input id="relay" type="url" placeholder="wss://phone-miner.YOUR-SUBDOMAIN.workers.dev/ws" spellcheck="false">
+        </label>
+        <label>
+          <span>Pool</span>
+          <input id="pool" type="text" value="solo.ckpool.org:3333" spellcheck="false">
+        </label>
+        <label>
+          <span>BTC address <em>(pool username only)</em></span>
+          <input id="address" type="text" placeholder="bc1q… or 1…" spellcheck="false">
+        </label>
+        <label>
+          <span>Worker name</span>
+          <input id="worker" type="text" value="phone" maxlength="24" spellcheck="false">
+        </label>
+      </form>
+
+      <p class="note" id="demo-warn">
+        Demo mode hashes a synthetic header. The blocks and the 3.125&nbsp;BTC rewards are fake — this is the real
+        algorithm with a made-up chain.
+      </p>
+      <p class="note danger hidden" id="pool-warn">
+        Live mode submits real shares to a real pool through your Cloudflare relay. Expected earnings are
+        effectively zero. Only run it on devices you own and with the owner's consent.
+      </p>
+    </section>
+
+    <section class="panel header-panel">
+      <div class="panel-head">
+        <h2>Block header</h2>
+        <span class="small">80 bytes · double SHA-256</span>
+      </div>
+
+      <div class="fields">
+        <div class="field"><span class="k">version</span><code id="f-version">—</code></div>
+        <div class="field"><span class="k">prev hash</span><code id="f-prev">—</code></div>
+        <div class="field"><span class="k">merkle root</span><code id="f-merkle">—</code></div>
+        <div class="field"><span class="k">time</span><code id="f-time">—</code></div>
+        <div class="field"><span class="k">bits</span><code id="f-bits">—</code></div>
+        <div class="field live"><span class="k">nonce</span><code id="f-nonce">—</code></div>
+      </div>
+
+      <div class="target">
+        <div class="target-line">
+          <span class="k">target</span>
+          <code id="target-hex">—</code>
+          <span class="bits"><span id="target-bits">—</span></span>
+        </div>
+        <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+        <div class="bar-note"><span id="bar-note">—</span> · a hash wins when it is numerically below the target</div>
+      </div>
+    </section>
+
+    <section class="panel log-panel">
+      <div class="panel-head">
+        <h2>Log</h2>
+        <button id="clear-log" class="ghost">clear</button>
+      </div>
+      <div id="log" class="log" aria-live="polite"></div>
+    </section>
+
+    <section class="panel blocks-panel">
+      <div class="panel-head">
+        <h2 id="blocks-title">Blocks found <span class="small" id="blocks-note">demo</span></h2>
+        <button id="reset-chain" class="ghost">reset chain</button>
+      </div>
+      <div id="blocks" class="blocks"></div>
+    </section>
+
+    <section class="panel explain">
+      <h2>What is actually happening</h2>
+      <ol class="steps">
+        <li><b>Assemble 80 bytes.</b> version · previous block hash · merkle root · time · target bits · nonce.</li>
+        <li><b>Hash it twice.</b> <code>SHA256(SHA256(header))</code> gives a 256-bit number. Everything except the nonce is fixed, so the first 64-byte block is hashed once into a <i>midstate</i>.</li>
+        <li><b>Compare to the target.</b> Change the nonce and repeat. Below the target → you found a block (or, at pool difficulty, a share).</li>
+      </ol>
+      <p class="fine">
+        Real network difficulty is on the order of 10<sup>14</sup>, i.e. ~4.8×10<sup>23</sup> hashes per block.
+        A phone does ~10<sup>6</sup> H/s, so a real solo block is billions of years away. This project is for
+        understanding and for lottery-ticket pool mining, not for income.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <span>Built for learning, not profit.</span>
+    <span class="sep">·</span>
+    <span>No cookies, no analytics, no tracking.</span>
+    <span class="sep">·</span>
+    <span>Source on GitHub.</span>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "phone-miner",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./docs",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "vars": {
+    "DEFAULT_POOL": "solo.ckpool.org:3333",
+    "ALLOWED_POOLS": "solo.ckpool.org:3333"
+  },
+  "observability": {
+    "enabled": true
+  }
+}
