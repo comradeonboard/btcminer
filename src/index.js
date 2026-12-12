@@ -12,7 +12,7 @@
 
 import { connect } from 'cloudflare:sockets';
 
-const DEFAULT_POOLS = 'solo.ckpool.org:3333';
+const DEFAULT_POOLS = 'solo.ckpool.org:3333,stratum.ckpool.org:3333';
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_UPSTREAM_MSG = 64 * 1024;
 const MAX_CLIENT_MSG = 8 * 1024;

@@ -1,9 +1,9 @@
 {
-  "name": "phone-miner",
-  "version": "0.1.0",
+  "name": "btcminer",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Honest browser Bitcoin miner demo: real SHA-256d, simulated chain, optional Stratum-over-WebSocket relay on Cloudflare Workers.",
+  "description": "Real Bitcoin (SHA-256d) browser miner with a Cloudflare Worker Stratum-over-WebSocket relay.",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",

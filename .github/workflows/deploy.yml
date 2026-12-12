@@ -46,4 +46,4 @@ jobs:
         if: env.CF_API_TOKEN == ''
         run: |
           echo "Skipping deploy: add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID to repo secrets."
-          echo "GitHub Pages (demo mode) is unaffected."
+          echo "GitHub Pages is unaffected."

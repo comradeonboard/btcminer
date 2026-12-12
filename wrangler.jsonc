@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "phone-miner",
+  "name": "btcminer",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
   "assets": {
@@ -10,7 +10,7 @@
   },
   "vars": {
     "DEFAULT_POOL": "solo.ckpool.org:3333",
-    "ALLOWED_POOLS": "solo.ckpool.org:3333"
+    "ALLOWED_POOLS": "solo.ckpool.org:3333,stratum.ckpool.org:3333"
   },
   "observability": {
     "enabled": true

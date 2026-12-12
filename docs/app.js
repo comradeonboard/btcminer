@@ -1,3 +1,11 @@
+/*
+ * BTC Miner - real SHA-256d Stratum client.
+ *
+ * There is no simulator here. The only way this page produces a share is by
+ * hashing a real pool job in Web Workers and handing it to the pool through
+ * the Cloudflare Worker relay.
+ */
+
 import {
   sha256d,
   hexToBytes,
@@ -9,24 +17,25 @@ import {
 const $ = (sel) => document.querySelector(sel);
 
 const MAX_NONCE = 0x100000000;
-const DIFFICULTY_EXP = (v) => Math.pow(10, Number(v));
+const STORAGE_KEY = 'btcminer.settings';
+const COIN = 'BTC';
 
 const state = {
-  mode: 'demo',
   running: false,
   workers: [],
   threadCount: Math.min(4, navigator.hardwareConcurrency || 2),
   startedAt: 0,
   totalHashes: 0,
-  sessions: 0,
+  accepted: 0,
   rejected: 0,
+  submitted: 0,
   bestShare: 0,
   rate: 0,
   samples: [],
   nonce: 0,
   header: null,
-  job: null,
   lastDispatch: null,
+  shares: [],
   pool: {
     en1: null,
     en2Size: 4,
@@ -34,18 +43,11 @@ const state = {
     difficulty: 1,
     lastNotify: null,
   },
-  demo: {
-    height: 840000,
-    lastHash: '00'.repeat(32),
-    difficulty: 0.0005,
-    blocks: [],
-    jobCounter: 0,
-    found: 0,
-  },
 };
 
-const demo = state.demo;
 const pool = state.pool;
+const shareById = new Map();
+let stratum = null;
 
 /* ------------------------------------------------------------------ */
 /* Header construction                                                 */
@@ -69,23 +71,6 @@ function prevhashToHeader(hex) {
     out[i + 3] = src[i];
   }
   return out;
-}
-
-/**
- * Encode a 256-bit target as Bitcoin "compact bits" (the header field), so the
- * demo header stays internally consistent with the target we actually test.
- */
-function compactBits(target) {
-  const hex = target.toString(16);
-  let i = 0;
-  while (i < hex.length - 1 && hex[i] === '0') i++;
-  const exponentStart = Math.ceil((hex.length - i) / 2);
-  let exponent = exponentStart;
-  let mant = parseInt((hex.slice(i, i + 6) + '000000').slice(0, 6), 16) >>> 0;
-  if (parseInt(hex[i + 6] || '0', 16) >= 8) mant = (mant + 1) >>> 0;
-  if (mant > 0xffffff) { mant >>>= 8; exponent += 1; }
-  if (mant & 0x800000) { mant >>>= 8; exponent += 1; }
-  return (((exponent & 0xff) << 24) | (mant & 0xffffff)) >>> 0;
 }
 
 function merkleRoot(coinbaseHex, branches) {
@@ -140,18 +125,17 @@ function onWorkerMessage(ev) {
   }
 
   if (msg.type === 'exhausted') {
-    // All workers finish near-simultaneously; only act once.
     const now = Date.now();
     if (now - (state.lastExhaust || 0) < 1500) return;
     state.lastExhaust = now;
 
-    if (state.mode === 'demo') {
-      dispatchDemoJob();
-    } else if (state.mode === 'pool' && pool.lastNotify) {
-      // Roll extranonce2 to open a fresh search space.
-      const max = 256 ** pool.en2Size;
-      pool.en2Counter = (pool.en2Counter + 1) % max;
+    if (pool.lastNotify) {
+      if (pool.en2Size > 0) {
+        const max = 256 ** pool.en2Size;
+        pool.en2Counter = (pool.en2Counter + 1) % max;
+      }
       buildPoolJob(pool.lastNotify);
+      log('nonce space swept - rolling extranonce2', 'info');
     }
   }
 }
@@ -162,7 +146,7 @@ function onWorkerMessage(ev) {
 
 function dispatchJob({ header, target, jobId, extranonce2, ntime, difficulty }) {
   state.header = header.slice();
-  state.job = { jobId, extranonce2, ntime, difficulty };
+  state.lastDispatch = null;
   state.nonce = 0;
 
   const header64 = Array.from(header.slice(0, 64));
@@ -181,15 +165,13 @@ function dispatchJob({ header, target, jobId, extranonce2, ntime, difficulty }) 
   };
 
   state.lastDispatch = message;
-  state.rate = state.rate || 0;
-
   sendJobs();
   renderHeader();
 }
 
 /**
- * Give every worker a disjoint slice of the 32-bit nonce space, otherwise
- * all threads would grind the exact same nonces.
+ * Give every worker a disjoint slice of the 32-bit nonce space, otherwise all
+ * threads would grind the exact same nonces.
  */
 function sendJobs() {
   const payload = state.lastDispatch;
@@ -203,35 +185,9 @@ function sendJobs() {
   });
 }
 
-function redispatch() {
-  sendJobs();
-}
-
-function dispatchDemoJob() {
-  const target = targetFromDifficulty(demo.difficulty);
-  const ntime = (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, '0');
-  const bits = compactBits(target).toString(16).padStart(8, '0');
-
-  const header = new Uint8Array(80);
-  writeWordLE(header, 0, '20000000');
-  header.set(hexToBytes(demo.lastHash).reverse(), 4);
-  header.set(sha256d(randomBytes(40)), 36);
-  writeWordLE(header, 68, ntime);
-  writeWordLE(header, 72, bits);
-
-  dispatchJob({
-    header,
-    target,
-    jobId: 'demo-' + (++state.demo.jobCounter),
-    extranonce2: '00000000',
-    ntime,
-    difficulty: demo.difficulty,
-  });
-}
-
 function buildPoolJob(notify) {
   const [, prevhash, coinb1, coinb2, branches, version, nbits, ntime] = notify;
-  if (!pool.en1) return;
+  if (pool.en1 === null || pool.en1 === undefined) return;
 
   const en2 = pool.en2Counter.toString(16).padStart(pool.en2Size * 2, '0');
   const coinbase = coinb1 + pool.en1 + en2 + coinb2;
@@ -254,12 +210,6 @@ function buildPoolJob(notify) {
   });
 }
 
-function randomBytes(n) {
-  const out = new Uint8Array(n);
-  crypto.getRandomValues(out);
-  return out;
-}
-
 /* ------------------------------------------------------------------ */
 /* Share handling                                                      */
 /* ------------------------------------------------------------------ */
@@ -268,35 +218,48 @@ function handleShare(msg) {
   const diff = difficultyOfHash(msg.hash);
   if (diff > state.bestShare) state.bestShare = diff;
 
-  if (state.mode === 'demo') {
-    foundDemoBlock(msg, diff);
-    return;
-  }
-
-  state.sessions++;
-  if (stratum) {
-    stratum.submit(msg);
-  }
-  log(`share submitted · ${msg.hash.slice(0, 24)}… · diff ${fmtDiff(diff)}`, 'share');
-}
-
-function foundDemoBlock(msg, diff) {
-  demo.height += 1;
-  demo.found += 1;
-  const block = {
-    height: demo.height,
+  const share = {
+    id: null,
+    status: 'pending',
     hash: msg.hash,
     nonce: msg.nonce,
-    difficulty: demo.difficulty,
+    difficulty: diff,
     time: Date.now(),
+    error: null,
   };
-  demo.blocks.unshift(block);
-  demo.blocks = demo.blocks.slice(0, 24);
-  demo.lastHash = msg.hash;
 
-  log(`⛏ block ${demo.height} · ${msg.hash.slice(0, 28)}… · nonce ${msg.nonce}`, 'block');
-  renderBlocks();
-  dispatchDemoJob();
+  state.shares.unshift(share);
+  if (state.shares.length > 40) state.shares.length = 40;
+  state.submitted++;
+
+  if (stratum) {
+    const id = stratum.submit(msg);
+    if (id !== null) {
+      share.id = id;
+      shareById.set(id, share);
+    }
+  }
+
+  log(`share submitted · diff ${fmtDiff(diff)} · ${msg.hash.slice(0, 24)}…`, 'share');
+  renderShares();
+}
+
+function onShareResult(id, ok, error) {
+  const share = shareById.get(id);
+  shareById.delete(id);
+  if (!share) return;
+
+  if (ok) {
+    share.status = 'accepted';
+    state.accepted++;
+    log('share accepted ✓', 'ok');
+  } else {
+    share.status = 'rejected';
+    share.error = error ? JSON.stringify(error) : 'rejected';
+    state.rejected++;
+    log(`share rejected: ${share.error}`, 'err');
+  }
+  renderShares();
 }
 
 /* ------------------------------------------------------------------ */
@@ -304,9 +267,10 @@ function foundDemoBlock(msg, diff) {
 /* ------------------------------------------------------------------ */
 
 class Stratum {
-  constructor({ url, username }) {
+  constructor({ url, username, password }) {
     this.url = url;
     this.username = username;
+    this.password = password || 'x';
     this.ws = null;
     this.buffer = '';
     this.nextId = 1;
@@ -314,10 +278,13 @@ class Stratum {
     this.retries = 0;
     this.retryTimer = null;
     this.alive = false;
+    this.ready = false;
+    this.onShareResult = null;
   }
 
   connect() {
     this.alive = true;
+    this.ready = false;
     pool.en1 = null;
     pool.lastNotify = null;
     pool.en2Counter = 0;
@@ -338,18 +305,17 @@ class Stratum {
     ws.onopen = () => {
       this.retries = 0;
       log('relay connected, subscribing…', 'ok');
-      this.request('mining.subscribe', ['phone-miner/1.0']);
+      this.request('mining.subscribe', [`btcminer/1.0`]);
     };
 
     ws.onmessage = (ev) => this.onData(ev.data);
 
-    ws.onerror = () => {
-      log('relay socket error', 'err');
-    };
+    ws.onerror = () => log('relay socket error', 'err');
 
     ws.onclose = (ev) => {
+      this.ready = false;
       log(`relay closed (${ev.code}${ev.reason ? ' ' + ev.reason : ''})`, 'warn');
-      setStatus('disconnected', 'err');
+      if (state.running) setStatus('disconnected', 'err');
       if (this.alive) this.retry();
     };
   }
@@ -365,6 +331,7 @@ class Stratum {
 
   close() {
     this.alive = false;
+    this.ready = false;
     clearTimeout(this.retryTimer);
     if (this.ws) {
       try { this.ws.close(); } catch {}
@@ -409,6 +376,7 @@ class Stratum {
     if (msg.id !== undefined && msg.id !== null && !msg.method) {
       const method = this.pending.get(msg.id);
       this.pending.delete(msg.id);
+
       if (method === 'mining.subscribe') {
         this.onSubscribe(msg);
       } else if (method === 'mining.authorize') {
@@ -419,12 +387,8 @@ class Stratum {
           setStatus('authorize failed', 'err');
         }
       } else if (method === 'mining.submit') {
-        if (msg.error) {
-          state.rejected++;
-          log(`share rejected: ${JSON.stringify(msg.error)}`, 'err');
-        } else {
-          log('share accepted ✓', 'ok');
-        }
+        const ok = !msg.error;
+        if (this.onShareResult) this.onShareResult(msg.id, ok, msg.error);
       } else if (msg.error) {
         log(`${method} error: ${JSON.stringify(msg.error)}`, 'err');
       }
@@ -442,7 +406,7 @@ class Stratum {
         break;
       case 'mining.notify':
         pool.lastNotify = params;
-        if (!pool.en1) log('job arrived before subscribe completed', 'warn');
+        if (pool.en1 === null) log('job arrived before subscribe completed', 'warn');
         buildPoolJob(params);
         break;
       case 'mining.set_extranonce':
@@ -453,7 +417,7 @@ class Stratum {
         if (pool.lastNotify) buildPoolJob(pool.lastNotify);
         break;
       case 'client.get_version':
-        if (msg.id !== undefined) this.send({ id: msg.id, result: 'phone-miner/1.0', error: null });
+        if (msg.id !== undefined) this.send({ id: msg.id, result: 'btcminer/1.0', error: null });
         break;
       case 'client.show_message':
         log(`pool: ${params[0]}`, 'info');
@@ -484,7 +448,7 @@ class Stratum {
       en1 = r[0];
       size = Number(r[1]) || 4;
     }
-    if (!en1) {
+    if (en1 === null) {
       log(`unexpected subscribe result: ${JSON.stringify(r)}`, 'err');
       return;
     }
@@ -492,18 +456,19 @@ class Stratum {
     pool.en2Size = size;
     pool.en2Counter = 0;
     log(`subscribed · extranonce1 ${en1} · extranonce2 ${size} bytes`, 'ok');
-    // A notify can race ahead of the subscribe response; build it now.
     if (pool.lastNotify) buildPoolJob(pool.lastNotify);
-    this.request('mining.authorize', [this.username, 'x']);
+    this.request('mining.authorize', [this.username, this.password]);
   }
 
   authorized() {
+    this.ready = true;
     setStatus('mining', 'ok');
     log(`authorized as ${this.username}`, 'ok');
   }
 
   submit(share) {
-    this.request('mining.submit', [
+    if (!this.ready) return null;
+    return this.request('mining.submit', [
       this.username,
       share.jobId,
       share.extranonce2,
@@ -513,38 +478,35 @@ class Stratum {
   }
 }
 
-let stratum = null;
-
 /* ------------------------------------------------------------------ */
 /* Start / stop                                                        */
 /* ------------------------------------------------------------------ */
 
 function start() {
   if (state.running) return;
+
+  const cfg = poolConfig();
+  if (!cfg) return;
+
   state.running = true;
   state.startedAt = Date.now();
   state.samples = [];
   state.totalHashes = 0;
   state.bestShare = 0;
+  state.accepted = 0;
   state.rejected = 0;
-  state.sessions = 0;
+  state.submitted = 0;
   state.rate = 0;
+  state.nonce = 0;
+  shareById.clear();
 
   spawnWorkers(state.threadCount);
   log(`starting ${state.threadCount} worker thread${state.threadCount > 1 ? 's' : ''}`, 'info');
 
-  if (state.mode === 'demo') {
-    dispatchDemoJob();
-    setStatus('demo mining', 'ok');
-  } else {
-    const cfg = poolConfig();
-    if (!cfg) {
-      stop();
-      return;
-    }
-    stratum = new Stratum(cfg);
-    stratum.connect();
-  }
+  stratum = new Stratum(cfg);
+  stratum.onShareResult = onShareResult;
+  stratum.connect();
+
   renderControls();
 }
 
@@ -555,8 +517,13 @@ function stop() {
     stratum.close();
     stratum = null;
   }
+  for (const share of state.shares) {
+    if (share.status === 'pending') share.status = 'unconfirmed';
+  }
+  shareById.clear();
   setStatus('idle', 'muted');
   renderControls();
+  renderShares();
   log('stopped', 'info');
 }
 
@@ -585,13 +552,15 @@ const fmtRate = (r) => {
 
 function setStatus(text, tone) {
   const el = $('#status');
+  if (!el) return;
   el.textContent = text;
   const dot = $('#dot');
-  dot.className = 'dot ' + (tone || 'muted');
+  if (dot) dot.className = 'dot ' + (tone || 'muted');
 }
 
 function log(text, kind = 'info') {
   const box = $('#log');
+  if (!box) return;
   const line = document.createElement('div');
   line.className = 'line ' + kind;
   const t = new Date().toLocaleTimeString('en-GB', { hour12: false });
@@ -625,8 +594,8 @@ function renderHeader() {
     }
     el.textContent = bytesToHex(bytes);
   }
-  if (state.job) {
-    const target = state.lastDispatch ? BigInt(state.lastDispatch.target) : 0n;
+  if (state.lastDispatch) {
+    const target = BigInt(state.lastDispatch.target);
     const hex = target.toString(16).padStart(64, '0');
     $('#target-hex').textContent = hex.slice(0, 16) + '…' + hex.slice(-16);
     const bits = target.toString(2).length;
@@ -638,6 +607,7 @@ function renderHeader() {
 }
 
 function renderStats() {
+  if (!$('#hashrate')) return;
   const [rate, unit] = fmtRate(state.running ? state.rate : 0);
   $('#hashrate').textContent = rate;
   $('#hashrate-unit').textContent = unit;
@@ -646,57 +616,51 @@ function renderStats() {
     ? state.totalHashes.toExponential(3)
     : fmtInt(state.totalHashes);
 
-  if (state.mode === 'demo') {
-    $('#found-label').textContent = 'Blocks found';
-    $('#found-count').textContent = fmtInt(demo.found);
-  } else {
-    $('#found-label').textContent = 'Shares found';
-    $('#found-count').textContent = fmtInt(state.sessions) + (state.rejected ? ` (${state.rejected} rej)` : '');
-  }
+  const pending = state.shares.filter((s) => s.status === 'pending').length;
+  $('#shares-count').textContent =
+    fmtInt(state.accepted) +
+    (state.rejected ? ` (${state.rejected} rej)` : '') +
+    (pending ? ` · ${pending} pending` : '');
 
-  $('#best-share').textContent = state.bestShare ? fmtDiff(state.bestShare) : '—';
+  $('#best-share').textContent = state.bestShare ? fmtDiff(state.bestShare) : '-';
 
   const secs = state.running ? Math.floor((Date.now() - state.startedAt) / 1000) : 0;
   $('#uptime').textContent = [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60]
     .map((v) => String(v).padStart(2, '0')).join(':');
 }
 
-function renderBlocks() {
-  const box = $('#blocks');
-  if (state.mode !== 'demo') {
-    box.innerHTML = '<p class="empty">Live pool mode submits shares instead of whole blocks. Check the log for accepted shares.</p>';
+function renderShares() {
+  const box = $('#shares');
+  if (!box) return;
+  if (!state.shares.length) {
+    box.innerHTML = '<p class="empty">No shares yet. Start mining - shares appear as the pool accepts them.</p>';
     return;
   }
-  if (!demo.blocks.length) {
-    box.innerHTML = '<p class="empty">No blocks yet. Hit start — the demo target is easy.</p>';
-    return;
-  }
-  box.innerHTML = demo.blocks.map((b) => `
-    <article class="block">
-      <div class="bh"><span class="height">#${b.height}</span><span class="reward">3.125 BTC</span></div>
-      <code class="hash">${b.hash}</code>
-      <div class="meta">nonce ${b.nonce} · target diff ${fmtDiff(b.difficulty)} · ${new Date(b.time).toLocaleTimeString('en-GB')}</div>
+  box.innerHTML = state.shares.map((s) => `
+    <article class="block ${s.status}">
+      <div class="bh">
+        <span class="height">${statusLabel(s.status)}</span>
+        <span class="reward">diff ${fmtDiff(s.difficulty)}</span>
+      </div>
+      <code class="hash">${s.hash}</code>
+      <div class="meta">nonce ${s.nonce} · ${new Date(s.time).toLocaleTimeString('en-GB')}${s.error ? ' · ' + escapeHtml(s.error) : ''}</div>
     </article>`).join('');
+}
+
+function statusLabel(status) {
+  return {
+    pending: 'pending…',
+    accepted: 'accepted ✓',
+    rejected: 'rejected ✕',
+    unconfirmed: 'unconfirmed',
+  }[status] || status;
 }
 
 function renderControls() {
   const btn = $('#toggle');
+  if (!btn) return;
   btn.textContent = state.running ? '■ Stop' : '▶ Start mining';
   btn.classList.toggle('stop', state.running);
-}
-
-function renderMode() {
-  const isDemo = state.mode === 'demo';
-  $('#tab-demo').classList.toggle('active', isDemo);
-  $('#tab-pool').classList.toggle('active', !isDemo);
-  $('#demo-warn').classList.toggle('hidden', !isDemo);
-  $('#pool-warn').classList.toggle('hidden', isDemo);
-  $('#diff-ctl').classList.toggle('hidden', !isDemo);
-  $('#pool-form').classList.toggle('hidden', isDemo);
-  $('#blocks-note').textContent = isDemo ? 'demo' : 'live shares';
-  $('#mode-badge').textContent = isDemo ? 'DEMO' : 'LIVE';
-  renderBlocks();
-  renderStats();
 }
 
 function updateRate() {
@@ -706,8 +670,8 @@ function updateRate() {
   const first = s[0];
   const dt = (now - first.t) / 1000;
   if (dt <= 0) return;
-  const target = s[s.length - 1].total - first.total;
-  const inst = target / dt;
+  const total = s[s.length - 1].total - first.total;
+  const inst = total / dt;
   state.rate = state.rate ? state.rate * 0.6 + inst * 0.4 : inst;
 }
 
@@ -715,52 +679,66 @@ function updateRate() {
 /* Pool settings                                                       */
 /* ------------------------------------------------------------------ */
 
+function sameOriginRelay() {
+  const host = location.hostname;
+  if (!/\.workers\.dev$/i.test(host)) return '';
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${location.host}/ws`;
+}
+
 function poolConfig() {
   const relay = $('#relay').value.trim();
   const address = $('#address').value.trim();
   const worker = $('#worker').value.trim() || 'phone';
-  if (!relay || !/^wss?:\/\//.test(relay)) {
+  const password = $('#password').value.trim() || 'x';
+  const poolName = $('#pool').value.trim() || 'solo.ckpool.org:3333';
+
+  if (!/^wss?:\/\/.+/i.test(relay)) {
     log('set a valid relay WebSocket URL (wss://…)', 'err');
     return null;
   }
   if (!address) {
-    log('set your BTC address (it is only used as the pool username)', 'err');
+    log('set your BTC address - it is only used as the pool username', 'err');
     return null;
   }
+
   const url = new URL(relay);
-  url.searchParams.set('pool', $('#pool').value.trim() || 'solo.ckpool.org:3333');
-  return { url: url.toString(), username: `${address}.${worker}` };
+  url.searchParams.set('pool', poolName);
+  return { url: url.toString(), username: `${address}.${worker}`, password };
 }
 
 function saveSettings() {
   try {
-    localStorage.setItem('pm.settings', JSON.stringify({
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
       relay: $('#relay').value,
       address: $('#address').value,
       worker: $('#worker').value,
+      password: $('#password').value,
       pool: $('#pool').value,
       threads: $('#threads').value,
-      difficulty: $('#difficulty').value,
-      mode: state.mode,
     }));
   } catch {}
 }
 
 function loadSettings() {
   let s = null;
-  try { s = JSON.parse(localStorage.getItem('pm.settings') || 'null'); } catch {}
-  if (!s) return;
-  if (s.relay) $('#relay').value = s.relay;
-  if (s.address) $('#address').value = s.address;
-  if (s.worker) $('#worker').value = s.worker;
-  if (s.pool) $('#pool').value = s.pool;
-  if (s.threads) {
-    const n = Math.max(1, Math.min(8, Number(s.threads) || state.threadCount));
-    $('#threads').value = n;
-    state.threadCount = n;
+  try { s = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch {}
+  if (s) {
+    if (s.relay) $('#relay').value = s.relay;
+    if (s.address) $('#address').value = s.address;
+    if (s.worker) $('#worker').value = s.worker;
+    if (s.password) $('#password').value = s.password;
+    if (s.pool) $('#pool').value = s.pool;
+    if (s.threads) {
+      const n = Math.max(1, Math.min(8, Number(s.threads) || state.threadCount));
+      $('#threads').value = n;
+      state.threadCount = n;
+    }
   }
-  if (s.difficulty) $('#difficulty').value = s.difficulty;
-  if (s.mode === 'pool') state.mode = 'pool';
+  if (!$('#relay').value) {
+    const local = sameOriginRelay();
+    if (local) $('#relay').value = local;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -772,15 +750,8 @@ function init() {
   $('#threads-out').textContent = state.threadCount;
   $('#threads').value = state.threadCount;
 
-  demo.difficulty = DIFFICULTY_EXP($('#difficulty').value);
-  $('#diff-out').textContent = fmtDiff(demo.difficulty);
-
   $('#toggle').addEventListener('click', toggle);
-
   $('#pool-form').addEventListener('submit', (e) => e.preventDefault());
-
-  $('#tab-demo').addEventListener('click', () => switchMode('demo'));
-  $('#tab-pool').addEventListener('click', () => switchMode('pool'));
 
   $('#threads').addEventListener('input', (e) => {
     const n = Number(e.target.value);
@@ -789,48 +760,35 @@ function init() {
     saveSettings();
     if (state.running) {
       spawnWorkers(n);
-      redispatch();
+      sendJobs();
     }
   });
 
-  $('#difficulty').addEventListener('input', (e) => {
-    demo.difficulty = DIFFICULTY_EXP(e.target.value);
-    $('#diff-out').textContent = fmtDiff(demo.difficulty);
-    saveSettings();
-    if (state.running && state.mode === 'demo') dispatchDemoJob();
-  });
-
-  for (const id of ['relay', 'address', 'worker', 'pool']) {
+  for (const id of ['relay', 'address', 'worker', 'password', 'pool']) {
     $('#' + id).addEventListener('change', saveSettings);
   }
 
   $('#clear-log').addEventListener('click', () => { $('#log').innerHTML = ''; });
-  $('#reset-chain').addEventListener('click', () => {
-    demo.height = 840000;
-    demo.lastHash = '00'.repeat(32);
-    demo.blocks = [];
-    demo.found = 0;
-    renderBlocks();
-    if (state.running && state.mode === 'demo') dispatchDemoJob();
-    log('demo chain reset', 'info');
+  $('#clear-shares').addEventListener('click', () => {
+    if (state.running) return log('stop before clearing shares', 'warn');
+    state.shares = [];
+    renderShares();
   });
 
-  renderMode();
   renderStats();
-  renderBlocks();
+  renderShares();
   renderControls();
+
   setInterval(() => { updateRate(); renderStats(); }, 250);
   setInterval(renderHeader, 500);
-  log('ready. demo mode works offline; live mode needs the Cloudflare relay.', 'info');
-}
 
-function switchMode(mode) {
-  if (mode === state.mode) return;
-  if (state.running) stop();
-  state.mode = mode;
-  saveSettings();
-  renderMode();
-  log(`switched to ${mode === 'demo' ? 'demo chain' : 'live pool'} mode`, 'info');
+  log(`ready · ${COIN} SHA-256d · real pool mode only`, 'info');
+  if (location.protocol === 'https:' && !$('#relay').value) {
+    log('no relay configured - add your Cloudflare Worker URL to start', 'warn');
+  }
+  if (sameOriginRelay() && $('#relay').value === sameOriginRelay()) {
+    log('running on the Worker itself - relay is same-origin', 'ok');
+  }
 }
 
 init();
