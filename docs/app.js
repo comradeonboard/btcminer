@@ -71,6 +71,23 @@ function prevhashToHeader(hex) {
   return out;
 }
 
+/**
+ * Encode a 256-bit target as Bitcoin "compact bits" (the header field), so the
+ * demo header stays internally consistent with the target we actually test.
+ */
+function compactBits(target) {
+  const hex = target.toString(16);
+  let i = 0;
+  while (i < hex.length - 1 && hex[i] === '0') i++;
+  const exponentStart = Math.ceil((hex.length - i) / 2);
+  let exponent = exponentStart;
+  let mant = parseInt((hex.slice(i, i + 6) + '000000').slice(0, 6), 16) >>> 0;
+  if (parseInt(hex[i + 6] || '0', 16) >= 8) mant = (mant + 1) >>> 0;
+  if (mant > 0xffffff) { mant >>>= 8; exponent += 1; }
+  if (mant & 0x800000) { mant >>>= 8; exponent += 1; }
+  return (((exponent & 0xff) << 24) | (mant & 0xffffff)) >>> 0;
+}
+
 function merkleRoot(coinbaseHex, branches) {
   let root = sha256d(hexToBytes(coinbaseHex));
   for (const branch of branches) {
@@ -173,13 +190,14 @@ function redispatch() {
 function dispatchDemoJob() {
   const target = targetFromDifficulty(demo.difficulty);
   const ntime = (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, '0');
+  const bits = compactBits(target).toString(16).padStart(8, '0');
 
   const header = new Uint8Array(80);
   writeWordLE(header, 0, '20000000');
   header.set(hexToBytes(demo.lastHash).reverse(), 4);
   header.set(sha256d(randomBytes(40)), 36);
   writeWordLE(header, 68, ntime);
-  writeWordLE(header, 72, '207fffff');
+  writeWordLE(header, 72, bits);
 
   dispatchJob({
     header,
