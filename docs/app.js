@@ -140,6 +140,11 @@ function onWorkerMessage(ev) {
   }
 
   if (msg.type === 'exhausted') {
+    // All workers finish near-simultaneously; only act once.
+    const now = Date.now();
+    if (now - (state.lastExhaust || 0) < 1500) return;
+    state.lastExhaust = now;
+
     if (state.mode === 'demo') {
       dispatchDemoJob();
     } else if (state.mode === 'pool' && pool.lastNotify) {
@@ -178,13 +183,28 @@ function dispatchJob({ header, target, jobId, extranonce2, ntime, difficulty }) 
   state.lastDispatch = message;
   state.rate = state.rate || 0;
 
-  for (const w of state.workers) w.postMessage(message);
+  sendJobs();
   renderHeader();
 }
 
+/**
+ * Give every worker a disjoint slice of the 32-bit nonce space, otherwise
+ * all threads would grind the exact same nonces.
+ */
+function sendJobs() {
+  const payload = state.lastDispatch;
+  if (!payload) return;
+  const count = state.workers.length || 1;
+  const span = Math.floor(MAX_NONCE / count);
+  state.workers.forEach((worker, index) => {
+    const start = index * span;
+    const end = index === count - 1 ? MAX_NONCE : start + span;
+    worker.postMessage({ ...payload, workerIndex: index, nonceStart: start, nonceEnd: end });
+  });
+}
+
 function redispatch() {
-  if (!state.lastDispatch) return;
-  for (const w of state.workers) w.postMessage(state.lastDispatch);
+  sendJobs();
 }
 
 function dispatchDemoJob() {

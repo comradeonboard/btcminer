@@ -1,9 +1,10 @@
 /*
  * Mining worker.
  *
- * Receives a prepared job (midstate + tail + target) from the page and grinds
- * nonces in short time slices so it can react to new jobs and stop requests.
- * Reports hashrate samples and any nonce whose double-SHA256 beats the target.
+ * Receives a prepared job (midstate + tail + target + a disjoint nonce range)
+ * from the page and grinds nonces in short time slices so it can react to new
+ * jobs and stop requests. Reports hashrate samples and any nonce whose
+ * double-SHA256 beats the target.
  */
 
 import {
@@ -23,6 +24,7 @@ let running = false;
 let job = null;
 let generation = 0;
 let nonce = 0;
+let limit = MAX_NONCE;
 let pendingHashes = 0;
 let lastReport = 0;
 let loopTimer = null;
@@ -56,7 +58,6 @@ function tick() {
 
   const gen = generation;
   const started = performance.now();
-  let mined = 0;
 
   while (performance.now() - started < SLICE_MS) {
     if (generation !== gen) {
@@ -66,12 +67,11 @@ function tick() {
       return;
     }
     const start = nonce;
-    const end = Math.min(start + NONCES_PER_CHUNK, MAX_NONCE);
+    const end = Math.min(start + NONCES_PER_CHUNK, limit);
     if (start >= end) break;
 
     const found = hasher.mine(start, end);
     const done = found >= 0 ? found - start + 1 : end - start;
-    mined += done;
     pendingHashes += done;
 
     if (found >= 0) {
@@ -85,19 +85,19 @@ function tick() {
         ntime: job.ntime,
         difficulty: job.difficulty,
       });
-      if (nonce >= MAX_NONCE) break;
+      if (nonce >= limit) break;
     } else {
       nonce = end;
     }
 
-    if (nonce >= MAX_NONCE) break;
+    if (nonce >= limit) break;
   }
 
   flushStats(false);
 
-  if (nonce >= MAX_NONCE) {
+  if (nonce >= limit) {
     running = false;
-    postMessage({ type: 'exhausted', jobId: job.jobId });
+    postMessage({ type: 'exhausted', jobId: job.jobId, workerIndex: job.workerIndex });
     return;
   }
 
@@ -118,10 +118,12 @@ self.onmessage = (ev) => {
       extranonce2: msg.extranonce2,
       ntime: msg.ntime,
       difficulty: msg.difficulty,
+      workerIndex: msg.workerIndex,
     };
     hasher.setJob(headerMidstate(header64), tail16, target);
     generation++;
-    nonce = 0;
+    nonce = Number.isFinite(msg.nonceStart) ? msg.nonceStart : 0;
+    limit = Number.isFinite(msg.nonceEnd) ? msg.nonceEnd : MAX_NONCE;
     running = true;
     lastReport = performance.now();
     flushStats(true);
