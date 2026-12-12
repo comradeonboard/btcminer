@@ -22,7 +22,7 @@ jobs:
         run: |
           for f in docs/*.js src/*.js test/*.mjs; do node --check "$f"; done
       - name: Unit tests
-        run: node --test test/
+        run: node --test test/*.test.mjs
 
   deploy:
     name: Deploy to Cloudflare

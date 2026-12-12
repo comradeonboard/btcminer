@@ -8,7 +8,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "dry-run": "wrangler deploy --dry-run --outdir dist",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "check": "for f in docs/*.js src/*.js test/*.mjs; do node --check \"$f\"; done"
   },
   "devDependencies": {
