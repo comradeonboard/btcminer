@@ -29,9 +29,10 @@ people's devices without permission is abuse.
 
 ```
 browser (Web Workers, SHA-256d)
-   |  WebSocket, newline-delimited Stratum JSON
+   |  POST /auth/login  -> short-lived HMAC session token
+   |  WebSocket /ws?pool=...&token=...  (token required)
    v
-Cloudflare Worker  /ws   <--- this is the part you have to deploy
+Cloudflare Worker  /auth + /ws   <--- this is the part you have to deploy
    |  outbound TCP, cloudflare:sockets
    v
 Stratum pool (solo.ckpool.org:3333, ...)
@@ -42,14 +43,18 @@ in `src/index.js` opens one outbound TCP connection to a fixed, allow-listed
 pool and shuttles bytes between it and a browser WebSocket. It is deliberately
 not a general TCP proxy: only the host:port pairs in `ALLOWED_POOLS` work.
 
-The page never auto-starts. Mining begins only when you press **Start mining**.
+The relay is admin-only. The Worker checks the login password held in Worker
+secrets, issues a two-hour HMAC token, and rejects any `/ws` upgrade without a
+valid token. The page never auto-starts, and mining begins only when you press
+**Start mining** after unlocking.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| `docs/index.html` | page markup |
+| `docs/index.html` | page markup and the admin lock screen |
 | `docs/app.js` | UI, job assembly, Stratum client, nonce ranges |
+| `docs/auth.js` | login, session restore, logout |
 | `docs/miner-worker.js` | nonce grinding loop |
 | `docs/sha256.js` | SHA-256d, midstate hasher, target math |
 | `docs/process.html` | the build and deploy process, readable on the site |
@@ -64,17 +69,21 @@ assets, so the Worker URL can serve the page and relay at once.
 
 ## Mining flow
 
-1. **Subscribe.** The page opens `wss://<worker>/ws?pool=<host:port>`. The
-   Worker opens TCP to that pool and forwards `mining.subscribe` and
+1. **Unlock.** The page sends the admin password to `POST /auth/login`. The
+   Worker compares it with `ADMIN_PASSWORD` in its secrets and returns a
+   two-hour HMAC token signed with `SESSION_SECRET`.
+2. **Subscribe.** The page opens
+   `wss://<worker>/ws?pool=<host:port>&token=<token>`. The Worker verifies the
+   token, opens TCP to that pool, and forwards `mining.subscribe` and
    `mining.authorize`.
-2. **Assemble 80 bytes.** `version` (4) + previous block hash (32) + merkle
+3. **Assemble 80 bytes.** `version` (4) + previous block hash (32) + merkle
    root (32) + `ntime` (4) + `nbits` (4) + `nonce` (4). Prevhash words are
    byte-reversed per 4-byte word as Stratum requires; merkle branches are
    hashed in the order the pool sends them.
-3. **Hash.** `SHA256(SHA256(header))`. The result is compared as a
+4. **Hash.** `SHA256(SHA256(header))`. The result is compared as a
    little-endian 256-bit number against the pool share target. Anything below
    the target is submitted with `mining.submit`.
-4. **Submit.** The nonce is sent as 8 hex characters, big-endian. The pool
+5. **Submit.** The nonce is sent as 8 hex characters, big-endian. The pool
    replies with `true` (accepted) or an error, which the page shows.
 
 Solo mode is the default (`solo.ckpool.org`). If the pool ever finds a block,
@@ -98,9 +107,18 @@ ticket, not a plan.
 4. In this repo: **Settings -> Secrets and variables -> Actions** and add:
    - `CLOUDFLARE_API_TOKEN`
    - `CLOUDFLARE_ACCOUNT_ID`
-5. Run **Actions -> build-and-deploy -> Run workflow**. The test job must pass;
+5. Add the three Worker secrets once. These are not GitHub Actions secrets and
+   are not in the repository:
+   - `ADMIN_USER` = the admin username
+   - `ADMIN_PASSWORD` = the admin password (a long random value is best)
+   - `SESSION_SECRET` = 32 random bytes as hex
+   With Wrangler:
+   `npx wrangler secret put ADMIN_USER`, then `ADMIN_PASSWORD`, then
+   `SESSION_SECRET`. If the secret is missing, login returns 503 and `/ws`
+   stays closed.
+6. Run **Actions -> build-and-deploy -> Run workflow**. The test job must pass;
    the deploy job is skipped automatically when the token secret is empty.
-6. Check `https://btcminer.YOUR-SUBDOMAIN.workers.dev/healthz`. It should
+7. Check `https://btcminer.YOUR-SUBDOMAIN.workers.dev/healthz`. It should
    return `ok`.
 
 ### Option B: direct API call
@@ -111,13 +129,19 @@ The deploy script used during development is a small `curl` wrapper around:
 PUT https://api.cloudflare.com/client/v4/accounts/<account>/workers/scripts/btcminer
   metadata = {"main_module":"index.js","compatibility_date":"...",
               "bindings":[{"type":"plain_text","name":"DEFAULT_POOL",...},
-                          {"type":"plain_text","name":"ALLOWED_POOLS",...}]}
+                          {"type":"plain_text","name":"ALLOWED_POOLS",...},
+                          {"type":"plain_text","name":"AUTH_ORIGINS",...},
+                          {"type":"plain_text","name":"ALLOWED_ORIGINS",...}]}
   index.js = <src/index.js>
+PUT .../workers/scripts/btcminer/secrets   {"name":"ADMIN_USER",...}
+PUT .../workers/scripts/btcminer/secrets   {"name":"ADMIN_PASSWORD",...}
+PUT .../workers/scripts/btcminer/secrets   {"name":"SESSION_SECRET",...}
 POST .../workers/scripts/btcminer/subdomain   {"enabled":true}
 ```
 
 The script upload is a multipart form. This keeps the Worker in sync without a
-local Node or Wrangler install.
+local Node or Wrangler install. Secrets are separate from the script upload and
+are never written into the repository.
 
 ### Configure the page
 
@@ -125,12 +149,13 @@ On https://comradeonboard.github.io/btcminer/ the relay is already built in
 (`wss://btcminer.comradeonboard.workers.dev/ws`), so there is no URL to copy and
 no server to start. Just:
 
+- Unlock with the admin username and password.
 - **BTC receiving address**: an address whose private key you control. It is
   used only as the pool username.
-- **Pool**: `solo.ckpool.org:3333` (solo) or `stratum.ckpool.org:3333` (PPLNS).
 
-Press **Start mining**. The log shows `subscribed`, `authorized as ...`, and
-eventually `share accepted` or `share rejected`.
+The pool is fixed to `solo.ckpool.org:3333` and hidden. Press **Start mining**.
+The log shows `subscribed`, `authorized as ...`, and eventually
+`share accepted` or `share rejected`.
 
 Forking the repo? Change `RELAY_URL` near the "Pool settings" block in
 `docs/app.js` to your own Worker URL. When the page is served by the Worker
@@ -165,10 +190,18 @@ The CI runner is GitHub Actions; no test runner is expected on the phone.
 ## Credentials and rotating them
 
 - Secrets live outside the repo, in a local `.env` with mode `600`, and are
-  also stored as GitHub encrypted secrets for Actions.
+  also stored as GitHub encrypted secrets for Actions where needed.
+- The admin login is enforced by the Worker. `ADMIN_USER`, `ADMIN_PASSWORD` and
+  `SESSION_SECRET` are Cloudflare Worker secrets, never repository files.
+- The page never stores the password in `localStorage`, `sessionStorage`, a
+  cookie, or the DOM after login. It keeps only the short-lived HMAC session
+  token in `sessionStorage`.
+- Browsers cannot set an `Authorization` header on a WebSocket, so the session
+  token is passed in the `/ws` query string. It expires after two hours and is
+  not the password. Do not log it or share it. The page removes it from the
+  relay URL before writing the URL to the log.
 - `.env`, `.wrangler/`, `node_modules/` and `dist/` are listed in `.gitignore`.
-- Never commit a token, never paste one into a page, and never put one in a
-  query string.
+- Never commit a token or a password, and never paste one into the page source.
 
 A token cannot be duplicated. To replace an exposed one:
 
@@ -180,25 +213,44 @@ A token cannot be duplicated. To replace an exposed one:
 GitHub tokens: **Settings -> Developer settings -> Personal access tokens**.
 Cloudflare tokens: **My Profile -> API Tokens**.
 
+To rotate the admin password, update `ADMIN_PASSWORD` with
+`npx wrangler secret put ADMIN_PASSWORD` and in the local `.env`. Existing
+sessions stay valid until they expire. To invalidate every session immediately,
+also rotate `SESSION_SECRET`.
+
 ## Verifying a deployment
 
 ```sh
 curl https://btcminer.YOUR-SUBDOMAIN.workers.dev/healthz
 # ok
 
+read -r -s ADMIN_PASSWORD
+TOKEN=$(curl -sS -X POST \
+  -H 'content-type: application/json' \
+  --data "{\"username\":\"comradeonboard\",\"password\":\"$ADMIN_PASSWORD\"}" \
+  https://btcminer.YOUR-SUBDOMAIN.workers.dev/auth/login \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+
 curl -i -H "Connection: Upgrade" -H "Upgrade: websocket" \
   -H "Sec-WebSocket-Version: 13" \
   -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" \
-  "https://btcminer.YOUR-SUBDOMAIN.workers.dev/ws?pool=solo.ckpool.org:3333"
+  "https://btcminer.YOUR-SUBDOMAIN.workers.dev/ws?pool=solo.ckpool.org:3333&token=$TOKEN"
 # HTTP/1.1 101 Switching Protocols, then Stratum lines
 ```
 
 A `101` plus a pool `mining.set_difficulty` or `mining.notify` line means the
-outbound TCP socket works. A `502` or `530` means the Worker cannot reach the
-pool from that Cloudflare location.
+outbound TCP socket works. The same request without `token` must return `401`.
+A `502` or `530` means the Worker cannot reach the pool from that Cloudflare
+location.
 
 ## Troubleshooting
 
+- **Login returns 503**: `ADMIN_USER`, `ADMIN_PASSWORD` or `SESSION_SECRET` is
+  missing from the Worker secrets.
+- **Login returns 429**: five failed attempts from the same IP in ten minutes.
+  Wait fifteen minutes. The counter is best-effort and lives in Worker memory.
+- **`/ws` returns 401**: the session token is missing, expired, or signed with a
+  different `SESSION_SECRET`. Unlock again.
 - **`/ws` returns 502 or hangs without data**: the pool is down, blocking the
   Cloudflare egress IP, or the pool name is not in `ALLOWED_POOLS`.
 - **Pool sends `mining.notify` but no shares**: normal at phone hashrates. A
@@ -206,8 +258,6 @@ pool from that Cloudflare location.
 - **`share rejected` with "low difficulty"**: the share target is stricter than
   what the phone is producing quickly. Lower the pool difficulty if the pool
   allows it, or just wait.
-- **Page shows "relay not configured"**: set the WebSocket URL, or open the
-  page from the Worker URL where it is inferred.
 - **GitHub Pages 404**: Pages source must be branch `main`, folder `/docs`.
 
 ## License

@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
-<body>
+<body class="locked">
   <div class="bg-grid" aria-hidden="true"></div>
 
   <header class="top">
@@ -25,9 +25,36 @@
       <span class="dot muted" id="dot"></span>
       <span id="status">idle</span>
     </div>
+
+    <button id="logout" class="ghost lock-btn hidden" type="button">Lock</button>
   </header>
 
   <main>
+    <section class="panel lock-panel" id="lock-panel">
+      <div class="lock-icon" aria-hidden="true">🔒</div>
+      <h1>Admin access</h1>
+      <p class="note">
+        This miner is private. Sign in with the admin account to unlock the relay.
+        The Cloudflare Worker checks the password and issues a short-lived session.
+      </p>
+
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label>
+          <span>Username</span>
+          <input id="login-user" type="text" value="comradeonboard" maxlength="64" spellcheck="false" autocomplete="username">
+        </label>
+        <label>
+          <span>Password</span>
+          <input id="login-pass" type="password" maxlength="128" autocomplete="current-password">
+        </label>
+        <button id="login-submit" class="primary" type="submit">Unlock miner</button>
+      </form>
+
+      <p class="note" id="login-message"></p>
+      <p class="fine">Password recovery: <a href="mailto:comradeonboard@gmail.com">comradeonboard@gmail.com</a></p>
+      <p class="fine">The password is never stored by this page. Only a short-lived session token is kept until you close the tab or press Lock.</p>
+    </section>
+
     <section class="panel hero">
       <div class="hero-head">
         <div>
@@ -71,14 +98,6 @@
           <span>BTC receiving address</span>
           <input id="address" type="text" placeholder="paste your bc1q… or 1… address" spellcheck="false">
         </label>
-        <label>
-          <span>Pool</span>
-          <input id="pool" type="text" list="pool-presets" value="solo.ckpool.org:3333" spellcheck="false">
-          <datalist id="pool-presets">
-            <option value="solo.ckpool.org:3333">ckpool · solo</option>
-            <option value="stratum.ckpool.org:3333">ckpool · PPLNS</option>
-          </datalist>
-        </label>
       </form>
 
       <p class="note danger">
@@ -87,7 +106,7 @@
         and with the owner's consent.
       </p>
       <p class="note">
-        The relay is already running on Cloudflare. Paste your receiving address and press <b>Start mining</b>.
+        The relay and pool are fixed and hidden. Paste your receiving address and press <b>Start mining</b>.
         There is no server to set up and no WebSocket link to copy.
       </p>
     </section>

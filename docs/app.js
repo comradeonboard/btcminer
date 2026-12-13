@@ -13,6 +13,7 @@ import {
   difficultyOfHash,
   targetFromDifficulty,
 } from './sha256.js';
+import { bootAuth, getToken, requireToken } from './auth.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -289,7 +290,13 @@ class Stratum {
     pool.lastNotify = null;
     pool.en2Counter = 0;
     setStatus('connecting', 'warn');
-    log(`connecting to relay ${this.url}`, 'info');
+    let safeUrl = this.url;
+    try {
+      const parsed = new URL(this.url);
+      parsed.searchParams.delete('token');
+      safeUrl = parsed.toString();
+    } catch {}
+    log(`connecting to relay ${safeUrl}`, 'info');
 
     let ws;
     try {
@@ -315,6 +322,12 @@ class Stratum {
     ws.onclose = (ev) => {
       this.ready = false;
       log(`relay closed (${ev.code}${ev.reason ? ' ' + ev.reason : ''})`, 'warn');
+      if (this.alive && !getToken()) {
+        log('session expired, stopping miner', 'err');
+        stop();
+        requireToken();
+        return;
+      }
       if (state.running) setStatus('disconnected', 'err');
       if (this.alive) this.retry();
     };
@@ -484,6 +497,7 @@ class Stratum {
 
 function start() {
   if (state.running) return;
+  if (!requireToken()) return;
 
   const cfg = poolConfig();
   if (!cfg) return;
@@ -694,17 +708,24 @@ function relayUrl() {
   return RELAY_URL;
 }
 
+const POOL_ADDRESS = 'solo.ckpool.org:3333';
+
 function poolConfig() {
   const address = $('#address').value.trim();
-  const poolName = $('#pool').value.trim() || 'solo.ckpool.org:3333';
+  const token = getToken();
 
   if (!address) {
     log('paste your BTC receiving address to start', 'err');
     return null;
   }
+  if (!token) {
+    log('locked: sign in with the admin account first', 'err');
+    return null;
+  }
 
   const url = new URL(relayUrl());
-  url.searchParams.set('pool', poolName);
+  url.searchParams.set('pool', POOL_ADDRESS);
+  url.searchParams.set('token', token);
   return { url: url.toString(), username: address, password: 'x' };
 }
 
@@ -712,7 +733,6 @@ function saveSettings() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       address: $('#address').value,
-      pool: $('#pool').value,
       threads: $('#threads').value,
     }));
   } catch {}
@@ -723,7 +743,6 @@ function loadSettings() {
   try { s = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch {}
   if (s) {
     if (s.address) $('#address').value = s.address;
-    if (s.pool) $('#pool').value = s.pool;
     if (s.threads) {
       const n = Math.max(1, Math.min(8, Number(s.threads) || state.threadCount));
       $('#threads').value = n;
@@ -755,9 +774,7 @@ function init() {
     }
   });
 
-  for (const id of ['address', 'pool']) {
-    $('#' + id).addEventListener('change', saveSettings);
-  }
+  $('#address').addEventListener('change', saveSettings);
 
   $('#clear-log').addEventListener('click', () => { $('#log').innerHTML = ''; });
   $('#clear-shares').addEventListener('click', () => {
@@ -777,4 +794,18 @@ function init() {
   log(`relay ready at ${relayUrl()}`, 'ok');
 }
 
-init();
+let appStarted = false;
+
+function startApp() {
+  if (appStarted) return;
+  appStarted = true;
+  init();
+}
+
+bootAuth({
+  onUnlock: startApp,
+  onLock: () => {
+    if (state.running) stop();
+    setStatus('locked', 'muted');
+  },
+});
