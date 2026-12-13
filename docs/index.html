@@ -68,8 +68,8 @@
 
       <form id="pool-form" class="pool-form" autocomplete="off">
         <label class="wide">
-          <span>Relay WebSocket URL</span>
-          <input id="relay" type="url" placeholder="wss://btcminer.YOUR-SUBDOMAIN.workers.dev/ws" spellcheck="false">
+          <span>BTC receiving address</span>
+          <input id="address" type="text" placeholder="paste your bc1q… or 1… address" spellcheck="false">
         </label>
         <label>
           <span>Pool</span>
@@ -79,18 +79,6 @@
             <option value="stratum.ckpool.org:3333">ckpool · PPLNS</option>
           </datalist>
         </label>
-        <label>
-          <span>BTC address <em>(pool username)</em></span>
-          <input id="address" type="text" placeholder="bc1q… or 1…" spellcheck="false">
-        </label>
-        <label>
-          <span>Worker name</span>
-          <input id="worker" type="text" value="phone" maxlength="24" spellcheck="false">
-        </label>
-        <label>
-          <span>Pool password</span>
-          <input id="password" type="text" value="x" maxlength="64" spellcheck="false">
-        </label>
       </form>
 
       <p class="note danger">
@@ -99,8 +87,8 @@
         and with the owner's consent.
       </p>
       <p class="note">
-        Don't have a relay yet? The repo's README has a 5-minute Cloudflare setup. Without it the browser cannot
-        reach a Stratum (TCP) pool at all.
+        The relay is already running on Cloudflare. Paste your receiving address and press <b>Start mining</b>.
+        There is no server to set up and no WebSocket link to copy.
       </p>
     </section>
 

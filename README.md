@@ -9,6 +9,7 @@ phone computed.
 
 - Live site: https://comradeonboard.github.io/btcminer/
 - Process notes page: https://comradeonboard.github.io/btcminer/process.html
+- Relay (Cloudflare Worker): https://btcminer.comradeonboard.workers.dev
 
 ## What this is, and what it is not
 
@@ -120,20 +121,20 @@ local Node or Wrangler install.
 
 ### Configure the page
 
-On https://comradeonboard.github.io/btcminer/ fill in:
+On https://comradeonboard.github.io/btcminer/ the relay is already built in
+(`wss://btcminer.comradeonboard.workers.dev/ws`), so there is no URL to copy and
+no server to start. Just:
 
-- **Relay WebSocket URL**: `wss://btcminer.YOUR-SUBDOMAIN.workers.dev/ws`
-- **Pool**: `solo.ckpool.org:3333` (solo) or `stratum.ckpool.org:3333` (PPLNS)
-- **BTC address**: an address whose private key you control. It is used only as
-  the pool username.
-- **Worker name**: any label, for example `phone`.
-- **Pool password**: usually `x`.
+- **BTC receiving address**: an address whose private key you control. It is
+  used only as the pool username.
+- **Pool**: `solo.ckpool.org:3333` (solo) or `stratum.ckpool.org:3333` (PPLNS).
 
 Press **Start mining**. The log shows `subscribed`, `authorized as ...`, and
 eventually `share accepted` or `share rejected`.
 
-On the Worker URL itself the page detects the same origin and configures the
-relay automatically.
+Forking the repo? Change `RELAY_URL` near the "Pool settings" block in
+`docs/app.js` to your own Worker URL. When the page is served by the Worker
+itself, it uses the same origin automatically.
 
 ## GitHub Pages
 
