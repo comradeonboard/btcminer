@@ -12,7 +12,9 @@
     "DEFAULT_POOL": "solo.ckpool.org:3333",
     "ALLOWED_POOLS": "solo.ckpool.org:3333,stratum.ckpool.org:3333",
     "AUTH_ORIGINS": "https://comradeonboard.github.io,https://btcminer.comradeonboard.workers.dev,http://localhost:8080,http://127.0.0.1:8080",
-    "ALLOWED_ORIGINS": "https://comradeonboard.github.io,https://btcminer.comradeonboard.workers.dev,http://localhost:8080,http://127.0.0.1:8080"
+    "ALLOWED_ORIGINS": "https://comradeonboard.github.io,https://btcminer.comradeonboard.workers.dev,http://localhost:8080,http://127.0.0.1:8080",
+    "CF_ACCOUNT_ID": "141d3c9ee70115e70f54441dbbf67824",
+    "WORKER_NAME": "btcminer"
   },
   "observability": {
     "enabled": true
